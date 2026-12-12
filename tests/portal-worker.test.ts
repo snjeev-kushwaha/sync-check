@@ -321,6 +321,83 @@ test("timed-out create is reconciled by external ID and never duplicated", async
   assert.equal(outbox.rows[0].status, "sent");
 });
 
+test("restart while Salesforce is down keeps the portal outbox until recovery", async (t) => {
+  const context = await setup();
+  t.after(async () => {
+    context.server.close();
+    await context.pool.end();
+  });
+
+  await new RecordRepository(context.pool).create({
+    id: "restart-down-record",
+    type: "Customer",
+    portalExternalId: "restart-down-record",
+  });
+  const edit = await fetch(`${context.baseUrl}/api/records/restart-down-record`, {
+    method: "PATCH",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer stub-finance",
+    },
+    body: JSON.stringify({
+      changedFields: { name: "Restarted customer" },
+      expectedVersions: { name: 0 },
+    }),
+  });
+  assert.equal(edit.status, 200);
+
+  const fake = new FakeSalesforce({
+    webhookUrl: "http://127.0.0.1:1/webhooks/salesforce",
+    webhookSecret: "restart-down-secret",
+  });
+  fake.setDown(true);
+  await new SalesforceWorker({
+    pool: context.pool,
+    crm: fake,
+    requestsPerSecond: 100,
+    maxBackoffMs: 1,
+  }).pollOnce();
+
+  const beforeRestart = await context.pool.query(
+    "SELECT status, attempts FROM outbox WHERE record_id = 'restart-down-record'",
+  );
+  assert.equal(beforeRestart.rowCount, 1);
+  assert.equal(beforeRestart.rows[0].status, "retry");
+
+  await new SalesforceWorker({
+    pool: context.pool,
+    crm: fake,
+    requestsPerSecond: 100,
+    maxBackoffMs: 1,
+  }).pollOnce();
+
+  const whileStillDown = await context.pool.query(
+    "SELECT status FROM outbox WHERE record_id = 'restart-down-record'",
+  );
+  assert.equal(whileStillDown.rowCount, 1);
+  assert.equal(whileStillDown.rows[0].status, "retry");
+
+  fake.setDown(false);
+  const restartedWorker = new SalesforceWorker({
+    pool: context.pool,
+    crm: fake,
+    requestsPerSecond: 100,
+  });
+  const deadline = Date.now() + 5000;
+  let afterRecovery = await context.pool.query(
+    "SELECT status FROM outbox WHERE record_id = 'restart-down-record'",
+  );
+  while (afterRecovery.rows[0].status !== "sent" && Date.now() < deadline) {
+    await restartedWorker.pollOnce();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    afterRecovery = await context.pool.query(
+      "SELECT status FROM outbox WHERE record_id = 'restart-down-record'",
+    );
+  }
+
+  assert.equal(afterRecovery.rows[0].status, "sent");
+});
+
 test("worker restart recovers an interrupted sending row", async (t) => {
   const context = await setup();
   t.after(async () => {
@@ -604,6 +681,55 @@ test("contact outbox waits until its customer has a Salesforce ID", async (t) =>
   );
   assert.equal(row.rows[0].status, "pending");
   assert.equal(row.rows[0].attempts, 0);
+});
+
+test("startup reconciliation recovers a lost webhook without a failed outbound call", async (t) => {
+  const context = await setup();
+  t.after(async () => {
+    context.server.close();
+    await context.pool.end();
+  });
+
+  await new RecordRepository(context.pool).create({
+    id: "periodic-recovery-record",
+    sfId: "001-periodic",
+    type: "Customer",
+  });
+  await context.pool.query(
+    `INSERT INTO field_state
+     (record_id, field, value, effective_at, actor, source, version, sf_value)
+     VALUES ('periodic-recovery-record', 'name', 'Old name', NOW() - INTERVAL '1 hour',
+             'finance', 'portal', 1, 'Old name')`,
+  );
+
+  const fake = new FakeSalesforce({
+    webhookUrl: "http://127.0.0.1:1/webhooks/salesforce",
+    webhookSecret: "periodic-recovery-secret",
+  });
+  await fake.simulateSalesforceEdit({
+    recordId: "001-periodic",
+    objectType: "Customer",
+    changedFields: { name: "Recovered name" },
+    actor: "sales.user@client.example",
+    deliverWebhook: false,
+  });
+
+  const worker = new SalesforceWorker({
+    pool: context.pool,
+    crm: fake,
+    requestsPerSecond: 100,
+  });
+  await worker.pollOnce();
+
+  const state = await context.pool.query(
+    "SELECT value FROM field_state WHERE record_id = 'periodic-recovery-record' AND field = 'name'",
+  );
+  assert.equal(state.rows[0].value, "Recovered name");
+  assert.equal(fake.apiCalls.filter((call) => call.kind === "query").length, 1);
+  assert.equal(
+    await new RuntimeStateRepository(context.pool).get("salesforce_outage_started_at"),
+    null,
+  );
 });
 
 test("worker recovers Salesforce changes whose webhook was missed during an outage", async (t) => {

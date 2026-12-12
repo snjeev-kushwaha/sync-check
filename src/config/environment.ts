@@ -17,6 +17,7 @@ export interface RuntimeConfig {
   outboxRetryJitterMs: number;
   recoveryOverlapMs: number;
   recoveryPageSize: number;
+  recoveryIntervalMs: number;
   httpBodyLimitBytes: number;
 }
 
@@ -32,6 +33,7 @@ export const DEFAULT_RUNTIME_SETTINGS = {
   outboxRetryJitterMs: 250,
   recoveryOverlapMs: 5 * 60_000,
   recoveryPageSize: 200,
+  recoveryIntervalMs: 60_000,
   httpBodyLimitBytes: 1024 * 1024,
 } as const;
 
@@ -122,6 +124,13 @@ export function loadRuntimeConfig(
       DEFAULT_RUNTIME_SETTINGS.recoveryPageSize,
       1,
       1000,
+    ),
+    recoveryIntervalMs: integer(
+      values,
+      "RECOVERY_INTERVAL_MS",
+      DEFAULT_RUNTIME_SETTINGS.recoveryIntervalMs,
+      1,
+      Number.MAX_SAFE_INTEGER,
     ),
     httpBodyLimitBytes: integer(
       values,

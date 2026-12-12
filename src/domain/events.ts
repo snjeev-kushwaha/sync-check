@@ -7,4 +7,5 @@ export interface SalesforceWebhookBody {
   changedFields: Record<string, string | null>;
   externalId?: string;
   operationId?: string;
+  fullRecord?: boolean;
 }

@@ -19,12 +19,15 @@ export interface WorkerOptions {
   retryJitterMs?: number;
   recoveryOverlapMs?: number;
   recoveryPageSize?: number;
+  recoveryIntervalMs?: number;
 }
 
 export class SalesforceWorker {
   private readonly workerId = crypto.randomUUID();
   private readonly outbound: OutboundSyncService;
   private readonly recovery: RecoveryService;
+  private lastReconciliationAt = 0;
+  private readonly recoveryIntervalMs: number;
   private stopped = false;
 
   constructor(private readonly options: WorkerOptions) {
@@ -69,6 +72,8 @@ export class SalesforceWorker {
       pageSize:
         options.recoveryPageSize ?? DEFAULT_RUNTIME_SETTINGS.recoveryPageSize,
     });
+    this.recoveryIntervalMs =
+      options.recoveryIntervalMs ?? DEFAULT_RUNTIME_SETTINGS.recoveryIntervalMs;
   }
 
   async pollOnce(): Promise<void> {
@@ -76,6 +81,13 @@ export class SalesforceWorker {
 
     if (!(await this.recovery.resumeOutageIfNeeded())) {
       return;
+    }
+    const now = Date.now();
+    if (now - this.lastReconciliationAt >= this.recoveryIntervalMs) {
+      this.lastReconciliationAt = now;
+      await this.recovery.reconcileMissedChanges(
+        new Date(now - (this.options.recoveryOverlapMs ?? DEFAULT_RUNTIME_SETTINGS.recoveryOverlapMs)),
+      );
     }
     if (await this.recovery.completePendingInitialSync()) {
       return;

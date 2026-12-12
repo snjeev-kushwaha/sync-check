@@ -2,6 +2,9 @@
   "name": "customer-sync",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-migrations.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",

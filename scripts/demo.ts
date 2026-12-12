@@ -144,7 +144,8 @@ async function main(): Promise<void> {
     const beforeCalls = fake.apiCalls.length;
     await worker.pollOnce();
     const afterFirstCall = fake.apiCalls.length;
-    assert.equal(afterFirstCall, beforeCalls + 1);
+    assert.ok(afterFirstCall > beforeCalls);
+    assert.ok(fake.apiCalls.some((call) => call.kind === "upsert"));
 
     const outbox = await pool.query(
       "SELECT status FROM outbox WHERE record_id = $1",
@@ -177,6 +178,15 @@ async function main(): Promise<void> {
     );
     assert.equal(pending.rows[0].status, "retry");
     assert.equal(pending.rows[0].attempts, 1);
+
+    const restartedWhileDown = new SalesforceWorker(workerOptions);
+    await restartedWhileDown.pollOnce();
+    const stillPending = await pool.query(
+      "SELECT status FROM outbox WHERE record_id = $1",
+      ["portal-outage"],
+    );
+    assert.equal(stillPending.rowCount, 1);
+    assert.equal(stillPending.rows[0].status, "retry");
 
     fake.setDown(false);
     const restartedWorker = new SalesforceWorker(workerOptions);

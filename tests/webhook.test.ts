@@ -273,6 +273,114 @@ test("webhook server rejects an empty HMAC secret", async (t) => {
   );
 });
 
+test("full-record webhook applies only changed fields", async (t) => {
+  const context = await setup();
+  t.after(async () => {
+    context.server.close();
+    await context.pool.end();
+  });
+  await context.pool.query(
+    `INSERT INTO field_state
+     (record_id, field, value, effective_at, actor, source, version, sf_value, sf_seen_at)
+     VALUES ('0031A00000Abc', 'city', 'Noida', NOW() - INTERVAL '1 hour', 'sales',
+             'salesforce', 1, 'Noida', NOW() - INTERVAL '1 hour')`,
+  );
+  const body = JSON.stringify({
+    eventId: "evt-full-record-changed",
+    recordId: "0031A00000Abc",
+    objectType: "Contact",
+    occurredAt: new Date().toISOString(),
+    changedBy: "sales.user@client.example",
+    fullRecord: true,
+    changedFields: { city: "Noida", phone: "+919876543210" },
+  });
+
+  assert.equal((await context.post(body)).status, 200);
+  const state = await context.pool.query(
+    "SELECT field, value FROM field_state WHERE record_id = '0031A00000Abc' ORDER BY field",
+  );
+  assert.deepEqual(state.rows, [
+    { field: "city", value: "Noida" },
+    { field: "phone", value: "+919876543210" },
+  ]);
+  const cityHistory = await context.pool.query(
+    "SELECT COUNT(*) AS count FROM field_history WHERE record_id = '0031A00000Abc' AND field = 'city'",
+  );
+  assert.equal(Number(cityHistory.rows[0].count), 0);
+});
+
+test("stale full-record webhook cannot overwrite newer field state", async (t) => {
+  const context = await setup();
+  t.after(async () => {
+    context.server.close();
+    await context.pool.end();
+  });
+  await context.pool.query(
+    `INSERT INTO field_state
+     (record_id, field, value, effective_at, actor, source, version, sf_value, sf_seen_at)
+     VALUES ('0031A00000Abc', 'city', 'Current portal value', NOW(),
+             'finance', 'portal', 2, 'Current Salesforce value', NOW())`,
+  );
+  const body = JSON.stringify({
+    eventId: "evt-full-record-stale",
+    recordId: "0031A00000Abc",
+    objectType: "Contact",
+    occurredAt: new Date(Date.now() - 60_000).toISOString(),
+    changedBy: "sales.user@client.example",
+    fullRecord: true,
+    changedFields: { city: "Stale Salesforce value" },
+  });
+
+  assert.equal((await context.post(body)).status, 200);
+  const state = await context.pool.query(
+    "SELECT value, sf_value FROM field_state WHERE record_id = '0031A00000Abc' AND field = 'city'",
+  );
+  assert.deepEqual(state.rows[0], {
+    value: "Current portal value",
+    sf_value: "Current Salesforce value",
+  });
+});
+
+test("full-record echo confirms exact operation without changing portal state", async (t) => {
+  const integrationUser = "sync.integration@example.test";
+  const context = await setup(integrationUser);
+  t.after(async () => {
+    context.server.close();
+    await context.pool.end();
+  });
+  await context.pool.query(
+    `INSERT INTO field_state
+     (record_id, field, value, effective_at, actor, source, version, sf_value)
+     VALUES ('0031A00000Abc', 'city', 'Noida', NOW(), 'finance', 'portal', 1, NULL)`,
+  );
+  await context.pool.query(
+    `INSERT INTO outbox (id, record_id, operation, fields, status)
+     VALUES ('outbox-full-echo', '0031A00000Abc', 'update',
+             '{"city":"Noida"}', 'sent')`,
+  );
+  const body = JSON.stringify({
+    eventId: "evt-full-record-echo",
+    recordId: "0031A00000Abc",
+    objectType: "Contact",
+    occurredAt: new Date().toISOString(),
+    changedBy: integrationUser,
+    operationId: "outbox-full-echo",
+    fullRecord: true,
+    changedFields: { city: "Noida", phone: "+919876543210" },
+  });
+
+  assert.equal((await context.post(body)).status, 200);
+  const state = await context.pool.query(
+    "SELECT value, sf_value, source, actor FROM field_state WHERE record_id = '0031A00000Abc' AND field = 'city'",
+  );
+  assert.deepEqual(state.rows[0], {
+    value: "Noida",
+    sf_value: "Noida",
+    source: "portal",
+    actor: "finance",
+  });
+});
+
 test("late winning Salesforce webhook queues repair for an already-sent older portal value", async (t) => {
   const context = await setup();
   t.after(async () => {

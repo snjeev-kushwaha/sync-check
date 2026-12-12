@@ -81,7 +81,8 @@ export function validateWebhookBody(value: unknown): SalesforceWebhookBody | nul
 
   if (
     body.externalId !== undefined && typeof body.externalId !== "string" ||
-    body.operationId !== undefined && typeof body.operationId !== "string"
+    body.operationId !== undefined && typeof body.operationId !== "string" ||
+    body.fullRecord !== undefined && typeof body.fullRecord !== "boolean"
   ) {
     return null;
   }
@@ -95,6 +96,7 @@ export function validateWebhookBody(value: unknown): SalesforceWebhookBody | nul
     changedFields,
     externalId: body.externalId as string | undefined,
     operationId: body.operationId as string | undefined,
+    fullRecord: body.fullRecord as boolean | undefined,
   };
 }
 

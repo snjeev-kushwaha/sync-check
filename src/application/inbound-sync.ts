@@ -74,12 +74,21 @@ export class InboundSyncService {
         this.options.integrationUser,
       );
       const occurredAt = new Date(webhook.occurredAt);
+      const fields = new FieldRepository(client);
+      let changedFields = webhook.changedFields;
+      if (webhook.fullRecord && echoKind !== "echo") {
+        changedFields = await fields.filterFullRecordFields(
+          record.id,
+          occurredAt,
+          webhook.changedFields,
+        );
+      }
       await new FieldRepository(client).applySalesforceFields({
         recordId: record.id,
         eventId: webhook.eventId,
         occurredAt,
         actor: webhook.changedBy,
-        changedFields: webhook.changedFields,
+        changedFields,
         isEcho: echoKind === "echo",
         isAmbiguous: echoKind === "ambiguous",
       });
@@ -88,7 +97,7 @@ export class InboundSyncService {
           client,
           record.id,
           occurredAt,
-          webhook.changedFields,
+          changedFields,
         );
       }
       return { duplicate: false, ambiguous: echoKind === "ambiguous" };

@@ -17,7 +17,7 @@
 ## 2. Systems and interfaces
 One Node.js service with two modules: HTTP API and sync worker. They communicate only through the `outbox` table. The Salesforce rate limit is reserved through a database singleton, so multiple workers and restarts share the same limit. Outbox rows use expiring worker leases.
 
-- Salesforce to us: `POST /webhooks/salesforce` (the brief's sample, plus optional `externalId` to link our creates).
+- Salesforce to us: `POST /webhooks/salesforce` (the brief's sample, plus optional `externalId`, `operationId`, and `fullRecord`; `fullRecord=true` means `changedFields` is a snapshot of field values).
 - Portal user to us: `POST /api/records`, `PATCH /api/records/:id` with `changedFields` and `expectedVersions`.
 - Us to Salesforce: record API create, update, and (assumed, A3) query. All over HTTPS.
 
@@ -55,7 +55,7 @@ Crossed write: Salesforce is edited, then our older value lands on top of it. If
 ## 8. Duplicates and old events
 - Duplicate: the unique `eventId` makes it a no-op, answered 200.
 - Older event: always added to history; changes the current value only if newer than `effective_at`.
-- Full-record payload: treat a field as changed only if it differs from `sf_value` and the event is newer than `sf_seen_at`.
+- Full-record payload: if `fullRecord=true`, a field is applied only when the event timestamp is newer than both `effective_at` and `sf_seen_at`, and the payload value differs from `sf_value` (or the known value when `sf_value` is not set). It adds no history entry for unchanged fields and cannot let a stale full record overwrite a newer portal or Salesforce value.
 
 ## 9. Loop rule
 An event whose `changedBy` is the integration user is an echo only when its `operationId` matches a local outbox operation for that record. Record the event ID and confirm `sf_value`; do not change the current value or queue another send. An integration-user event without matching correlation is recorded as ambiguous for review and is not applied. Other Salesforce events never queue a send, except the crossed-write repair, whose correlated echo stops here. The Salesforce adapter must propagate the operation ID on echoes for exact correlation.
@@ -68,6 +68,8 @@ Recovery order:
 2. Apply returned field values using SystemModstamp; processed recovery IDs make repeated pages idempotent.
 3. Complete snapshots for partial unknown-record placeholders.
 4. Drain the outbox.
+
+Reconciliation is not recovery-only: every worker performs one reconciliation pass at startup and then every `RECOVERY_INTERVAL_MS` (default 60 seconds), using `RECOVERY_OVERLAP_MS` (default 5 minutes) so a boundary-time webhook can be repeated. Each query or query page reserves one slot in the shared Salesforce quota; the default is 200 records per page, so one reconciliation page costs one call. These calls count toward the same 1–100 requests/second database singleton as sends and retries.
 
 Worst case, portal edits at peak for 6 hours, no merging of rows:
 - Backlog: 2 × 21,600 = 43,200

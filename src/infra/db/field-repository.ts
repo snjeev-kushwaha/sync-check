@@ -6,6 +6,43 @@ import { cryptoRandomId, insertMany } from "./repository-utils.js";
 export class FieldRepository {
   constructor(private readonly db: Queryable) {}
 
+  async filterFullRecordFields(
+    recordId: string,
+    occurredAt: Date,
+    changedFields: Record<string, string | null>,
+  ): Promise<Record<string, string | null>> {
+    const fields = Object.keys(changedFields);
+    if (fields.length === 0) {
+      return {};
+    }
+    const stateResult = await this.db.query<FieldStateRow>(
+      `SELECT * FROM field_state
+       WHERE record_id = $1 AND field = ANY($2)`,
+      [recordId, fields],
+    );
+    const stateByField = new Map(stateResult.rows.map((row) => [row.field, row]));
+    const filtered: Record<string, string | null> = {};
+    for (const [field, value] of Object.entries(changedFields)) {
+      const state = stateByField.get(field);
+      if (state) {
+        const effectiveMs = new Date(state.effective_at).getTime();
+        const sfSeenMs = state.sf_seen_at ? new Date(state.sf_seen_at).getTime() : null;
+        if (
+          occurredAt.getTime() < effectiveMs ||
+          (sfSeenMs !== null && occurredAt.getTime() < sfSeenMs)
+        ) {
+          continue;
+        }
+        const knownSalesforceValue = state.sf_value ?? state.value;
+        if (knownSalesforceValue === value) {
+          continue;
+        }
+      }
+      filtered[field] = value;
+    }
+    return filtered;
+  }
+
   async getState(recordId: string, field: string): Promise<FieldStateRow | null> {
     const result = await this.db.query<FieldStateRow>(
       `SELECT * FROM field_state

@@ -96,6 +96,69 @@ export class RecoveryService {
     }
   }
 
+  async reconcileMissedChanges(since: Date): Promise<boolean> {
+    let cursor: string | null = null;
+    try {
+      do {
+        await this.reserveRateSlot();
+        const page = await this.options.crm.queryChangesSince(
+          since,
+          cursor,
+          this.options.pageSize,
+        );
+        await this.applyRecoveredChanges(page.records);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return true;
+    } catch (error) {
+      if (error instanceof SalesforceClientError && error.options.transient) {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  private async applyRecoveredChanges(
+    changes: Array<{
+      recordId: string;
+      objectType: "Customer" | "Contact";
+      fields: Record<string, string | null>;
+      modifiedAt: Date;
+      actor: string;
+    }>,
+  ): Promise<void> {
+    await withTransaction(this.options.pool, async (client) => {
+      const records = new RecordRepository(client);
+      const events = new ProcessedEventRepository(client);
+      const fields = new FieldRepository(client);
+      for (const change of changes) {
+        let record = await records.lockBySalesforceId(client, change.recordId);
+        if (!record) {
+          record = await records.create({
+            id: change.recordId,
+            sfId: change.recordId,
+            type: change.objectType,
+          });
+        }
+        if (record.type !== change.objectType) {
+          throw new Error(`Recovery object type mismatch for ${change.recordId}`);
+        }
+        const eventId = `recovery:${change.recordId}:${change.modifiedAt.toISOString()}`;
+        if (!(await events.tryInsert(eventId))) {
+          continue;
+        }
+        await fields.applySalesforceFields({
+          recordId: record.id,
+          eventId,
+          occurredAt: change.modifiedAt,
+          actor: change.actor,
+          changedFields: change.fields,
+          isEcho: false,
+        });
+      }
+    });
+  }
+
   async completePendingInitialSync(): Promise<boolean> {
     const records = new RecordRepository(this.options.pool);
     const record = await records.findPendingInitialSync();
