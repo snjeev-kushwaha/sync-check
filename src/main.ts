@@ -13,3 +13,9 @@ export {
   resolveCrossedWrite,
   resolveFieldConflict,
 } from "./sync/rules.js";
+export {
+  createWebhookServer,
+  validateWebhookBody,
+  verifyWebhookSignature,
+  DEFAULT_WEBHOOK_BODY_LIMIT_BYTES,
+} from "./http/webhook.js";
