@@ -19,3 +19,5 @@ export {
   verifyWebhookSignature,
   DEFAULT_WEBHOOK_BODY_LIMIT_BYTES,
 } from "./http/webhook.js";
+export { createPortalServer, DEFAULT_PORTAL_BODY_LIMIT_BYTES } from "./http/portal.js";
+export { SalesforceWorker } from "./worker/salesforce-worker.js";
