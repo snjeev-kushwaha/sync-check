@@ -7,6 +7,7 @@ import {
   RecordRepository,
 } from "../db/repositories.js";
 import { withTransaction } from "../db/transaction.js";
+import { classifySalesforceWebhook } from "../sync/rules.js";
 
 export const DEFAULT_WEBHOOK_BODY_LIMIT_BYTES = 1024 * 1024;
 
@@ -209,7 +210,12 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
           occurredAt: new Date(webhook.occurredAt),
           actor: webhook.changedBy,
           changedFields: webhook.changedFields,
-          isEcho: false,
+          isEcho: await isCorrelatedEcho(
+            client,
+            record.id,
+            webhook,
+            options.integrationUser,
+          ),
         });
       });
       sendJson(response, 200, { received: true });
@@ -222,6 +228,33 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
       sendJson(response, 500, { error: "Webhook processing failed" });
     }
   });
+}
+
+async function isCorrelatedEcho(
+  client: import("pg").PoolClient,
+  recordId: string,
+  webhook: SalesforceWebhookBody,
+  integrationUser: string | undefined,
+): Promise<boolean> {
+  if (!webhook.operationId || !integrationUser) {
+    return false;
+  }
+  const operation = await client.query<{ id: string }>(
+    `SELECT id FROM outbox
+     WHERE id = $1 AND record_id = $2`,
+    [webhook.operationId, recordId],
+  );
+  return classifySalesforceWebhook(
+    {
+      eventId: webhook.eventId,
+      changedBy: webhook.changedBy,
+      operationId: webhook.operationId,
+    },
+    {
+      integrationUser,
+      operationId: operation.rows[0]?.id,
+    },
+  ).kind === "echo";
 }
 
 class UnknownWebhookRecordError extends Error {

@@ -12,8 +12,10 @@ export type SalesforceResult =
 export interface SalesforceClient {
   upsert(input: {
     operation: "create" | "update";
+    operationId: string;
     externalId: string | null;
     salesforceId: string | null;
+    objectType: "Customer" | "Contact";
     recordId: string;
     fields: Record<string, string | null>;
   }): Promise<SalesforceResult>;
@@ -93,8 +95,10 @@ export class SalesforceWorker {
     try {
       result = await this.options.crm.upsert({
         operation: claimed.operation,
+        operationId: claimed.id,
         externalId: record.portal_external_id,
         salesforceId: record.sf_id,
+        objectType: record.type,
         recordId: record.id,
         fields: claimed.fields,
       });

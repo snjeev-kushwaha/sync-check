@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-migrations.js",
     "test": "npm run build && node --test dist/tests/*.test.js",
+    "demo": "npm run build && node dist/src/demo.js",
     "start": "npm run build && node dist/src/main.js"
   },
   "dependencies": {

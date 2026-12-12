@@ -104,7 +104,9 @@ export function classifySalesforceWebhook(
   if (
     webhook.operationId &&
     context.operationId &&
-    webhook.operationId === context.operationId
+    webhook.operationId === context.operationId &&
+    context.integrationUser &&
+    webhook.changedBy === context.integrationUser
   ) {
     return { kind: "echo", reason: "operation-id matches outbound operation" };
   }

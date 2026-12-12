@@ -152,12 +152,13 @@ export class FieldRepository {
       const effectiveAt = state?.effective_at ? new Date(state.effective_at) : null;
       const wins = !effectiveAt || input.occurredAt > effectiveAt ||
         input.occurredAt.getTime() === effectiveAt.getTime();
+      const applied = wins && !input.isEcho;
 
       const historyResult = await this.db.query(
         `INSERT INTO field_history
          (record_id, field, value, actor, source, occurred_at, applied)
          VALUES ($1, $2, $3, $4, 'salesforce', $5, $6)`,
-        [input.recordId, field, value, input.actor, input.occurredAt, wins],
+        [input.recordId, field, value, input.actor, input.occurredAt, applied],
       );
       void historyResult;
 
