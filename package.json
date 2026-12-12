@@ -4,8 +4,10 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-migrations.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint src scripts/demo.ts tests",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "demo": "npm run build && node dist/src/demo.js",
+    "demo": "npm run build && node dist/scripts/demo.js",
     "start": "npm run build && node dist/src/main.js"
   },
   "dependencies": {
@@ -15,7 +17,9 @@
   "devDependencies": {
     "@types/node": "^22.15.30",
     "@types/pg": "^8.15.4",
+    "eslint": "^10.17.0",
     "pg-mem": "^3.0.5",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.75.0"
   }
 }

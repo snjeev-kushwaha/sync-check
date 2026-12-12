@@ -1,38 +1,29 @@
-import "dotenv/config";
 import assert from "node:assert/strict";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
 import { newDb } from "pg-mem";
-import { migrate } from "./db/migrate.js";
-import { RecordRepository } from "./db/repositories.js";
-import { createPortalServer } from "./http/portal.js";
-import { createWebhookServer, type SalesforceWebhookBody } from "./http/webhook.js";
-import { FakeSalesforce } from "./demo/fake-salesforce.js";
-import { SalesforceWorker } from "./worker/salesforce-worker.js";
+import { loadDemoEnvironment } from "../src/config/environment.js";
+import { migrate } from "../src/infra/db/migrate.js";
+import { RecordRepository } from "../src/infra/db/repositories.js";
+import { createPortalServer } from "../src/http/portal.js";
+import { createWebhookServer, type SalesforceWebhookBody } from "../src/http/webhook.js";
+import { FakeSalesforce } from "../src/fake-salesforce/fake-salesforce.js";
+import { SalesforceWorker } from "../src/worker/salesforce-worker.js";
 
 const integrationUser = "sync.integration@example.test";
 const checks: Array<{ name: string; run: () => Promise<void> }> = [];
-
-function requiredLocalSecret(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value || value.startsWith("replace-with-")) {
-    throw new Error(`${name} must be set in .env before running the demo`);
-  }
-  return value;
-}
 
 function check(name: string, run: () => Promise<void>): void {
   checks.push({ name, run });
 }
 
 async function main(): Promise<void> {
-  const webhookSecret = requiredLocalSecret("WEBHOOK_SECRET");
-  const portalToken = requiredLocalSecret("DEMO_PORTAL_TOKEN");
+  const { webhookSecret, portalToken } = loadDemoEnvironment();
   const memoryDb = newDb();
   const adapter = memoryDb.adapters.createPg();
   const pool = new adapter.Pool() as unknown as Pool;
-  const migrationDirectory = path.join(__dirname, "db", "migrations");
+  const migrationDirectory = path.join(__dirname, "..", "src", "infra", "db", "migrations");
   await migrate(pool, migrationDirectory);
 
   const webhookServer = createWebhookServer({

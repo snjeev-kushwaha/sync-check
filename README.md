@@ -20,9 +20,10 @@ local fake Salesforce, printing `PASS` or `FAIL` for each check.
 
 ## Layout
 
-- `src/db/migrations/` - schema and index migrations
-- `src/db/migrate.ts` - migration runner
-- `src/db/repositories.ts` - records, field state/history, processed events, and outbox repositories
-- `src/db/transaction.ts` - transaction helper
-- `src/demo/fake-salesforce.ts` - fake Salesforce API and webhook delivery (duplicates, reordering, echoes, throttling, and outage controls)
-- `src/demo.ts` - four-check end-to-end demo
+- `src/infra/db/migrations/` - schema and index migrations
+- `src/infra/db/migrate.ts` - migration runner
+- `src/infra/db/repositories.ts` - records, field state/history, processed events, and outbox repositories
+- `src/infra/db/transaction.ts` - transaction helper
+- `src/fake-salesforce/fake-salesforce.ts` - fake Salesforce API and webhook delivery (duplicates, reordering, echoes, throttling, and outage controls)
+- `src/config/environment.ts` - dotenv loading and validated demo environment
+- `scripts/demo.ts` - four-check end-to-end demo

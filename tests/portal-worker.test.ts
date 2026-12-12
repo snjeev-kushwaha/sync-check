@@ -4,17 +4,20 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
 import { newDb } from "pg-mem";
-import { migrate } from "../src/db/migrate.js";
-import { FieldRepository, RecordRepository } from "../src/db/repositories.js";
+import { migrate } from "../src/infra/db/migrate.js";
+import { FieldRepository, RecordRepository } from "../src/infra/db/repositories.js";
 import { createPortalServer } from "../src/http/portal.js";
 import {
-  SalesforceClientError,
   SalesforceWorker,
-  type SalesforceClient,
 } from "../src/worker/salesforce-worker.js";
-import { withTransaction } from "../src/db/transaction.js";
-import { FakeSalesforce } from "../src/demo/fake-salesforce.js";
-import { RuntimeStateRepository, SalesforceRateLimiter } from "../src/db/runtime-state.js";
+import {
+  SalesforceClientError,
+  type SalesforceClient,
+} from "../src/infra/crm/salesforce-client.js";
+import { withTransaction } from "../src/infra/db/transaction.js";
+import { FakeSalesforce } from "../src/fake-salesforce/fake-salesforce.js";
+import { RuntimeStateRepository } from "../src/infra/db/runtime-state.js";
+import { SalesforceRateLimiter } from "../src/infra/crm/rate-limiter.js";
 
 async function setup(
   authorizeRecord: (actor: string, recordId: string, action: "create" | "write") => boolean =
@@ -23,7 +26,7 @@ async function setup(
   const mem = newDb();
   const adapter = mem.adapters.createPg();
   const pool = new adapter.Pool() as unknown as Pool;
-  await migrate(pool, path.join(process.cwd(), "src", "db", "migrations"));
+  await migrate(pool, path.join(process.cwd(), "src", "infra", "db", "migrations"));
   const actors = new Map([
     ["stub-finance", "finance.user@client.example"],
     ["stub-other", "other.user@client.example"],

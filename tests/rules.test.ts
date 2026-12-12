@@ -5,7 +5,7 @@ import {
   isDuplicateWebhook,
   resolveCrossedWrite,
   resolveFieldConflict,
-} from "../src/sync/rules.js";
+} from "../src/domain/sync-rules.js";
 
 test("equal timestamp Salesforce event wins", () => {
   const result = resolveFieldConflict(

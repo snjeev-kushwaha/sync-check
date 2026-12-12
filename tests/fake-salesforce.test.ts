@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FakeSalesforce } from "../src/demo/fake-salesforce.js";
+import { FakeSalesforce } from "../src/fake-salesforce/fake-salesforce.js";
 
 test("fake Salesforce can throttle and go down", async () => {
   const fake = new FakeSalesforce({

@@ -1,14 +1,13 @@
 import crypto from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Pool } from "pg";
+import type { SalesforceWebhookBody } from "../domain/events.js";
+export type { SalesforceWebhookBody } from "../domain/events.js";
 import {
-  FieldRepository,
-  OutboxRepository,
-  ProcessedEventRepository,
-  RecordRepository,
-} from "../db/repositories.js";
-import { withTransaction } from "../db/transaction.js";
-import { classifySalesforceWebhook } from "../sync/rules.js";
+  InboundSyncService,
+  UnknownWebhookRecordError,
+  WebhookObjectTypeMismatchError,
+} from "../application/inbound-sync.js";
 
 export const DEFAULT_WEBHOOK_BODY_LIMIT_BYTES = 1024 * 1024;
 
@@ -17,17 +16,6 @@ export interface WebhookServerOptions {
   webhookSecret: string;
   integrationUser?: string;
   bodyLimitBytes?: number;
-}
-
-export interface SalesforceWebhookBody {
-  eventId: string;
-  recordId: string;
-  objectType: "Customer" | "Contact";
-  occurredAt: string;
-  changedBy: string;
-  changedFields: Record<string, string | null>;
-  externalId?: string;
-  operationId?: string;
 }
 
 const allowedFields = new Set([
@@ -145,6 +133,10 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
     throw new Error("webhookSecret must be configured");
   }
   const bodyLimitBytes = options.bodyLimitBytes ?? DEFAULT_WEBHOOK_BODY_LIMIT_BYTES;
+  const inboundSync = new InboundSyncService({
+    pool: options.pool,
+    integrationUser: options.integrationUser,
+  });
 
   return http.createServer(async (request, response) => {
     if (request.method !== "POST" || request.url !== "/webhooks/salesforce") {
@@ -187,75 +179,7 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
     }
 
     try {
-      const eventResult = await withTransaction(options.pool, async (client) => {
-        const events = new ProcessedEventRepository(client);
-        if (!(await events.tryInsert(webhook.eventId))) {
-          return { duplicate: true, ambiguous: false };
-        }
-
-        const records = new RecordRepository(client);
-        let record = await records.lockById(client, webhook.recordId);
-        if (!record) {
-          record = await records.lockBySalesforceId(client, webhook.recordId);
-        }
-        if (!record && webhook.externalId) {
-          record = await records.lockByExternalId(client, webhook.externalId);
-        }
-        if (!record && webhook.externalId) {
-          record = await records.create({
-            id: webhook.recordId,
-            sfId: webhook.recordId,
-            portalExternalId: webhook.externalId,
-            type: webhook.objectType,
-            initialSyncPending: true,
-          });
-          record = await records.lockById(client, webhook.recordId);
-        }
-        if (!record && !webhook.externalId) {
-          record = await records.create({
-            id: webhook.recordId,
-            sfId: webhook.recordId,
-            type: webhook.objectType,
-            initialSyncPending: true,
-          });
-          record = await records.lockById(client, webhook.recordId);
-        }
-        if (!record) {
-          throw new UnknownWebhookRecordError(webhook.recordId);
-        }
-        if (record.type !== webhook.objectType) {
-          throw new WebhookObjectTypeMismatchError(record.id);
-        }
-        if (!record.sf_id) {
-          await records.bindSalesforceId(record.id, webhook.recordId);
-        }
-
-        const echoKind = await classifyCorrelatedWebhook(
-          client,
-          record.id,
-          webhook,
-          options.integrationUser,
-        );
-        const occurredAt = new Date(webhook.occurredAt);
-        await new FieldRepository(client).applySalesforceFields({
-          recordId: record.id,
-          eventId: webhook.eventId,
-          occurredAt,
-          actor: webhook.changedBy,
-          changedFields: webhook.changedFields,
-          isEcho: echoKind === "echo",
-          isAmbiguous: echoKind === "ambiguous",
-        });
-        if (echoKind === "real-edit") {
-          await new OutboxRepository(client).enqueueCrossedWriteRepair(
-            client,
-            record.id,
-            occurredAt,
-            webhook.changedFields,
-          );
-        }
-        return { duplicate: false, ambiguous: echoKind === "ambiguous" };
-      });
+      const eventResult = await inboundSync.process(webhook);
       if (eventResult.ambiguous) {
         sendJson(response, 202, {
           received: true,
@@ -279,40 +203,3 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
     }
   });
 }
-
-async function classifyCorrelatedWebhook(
-  client: import("pg").PoolClient,
-  recordId: string,
-  webhook: SalesforceWebhookBody,
-  integrationUser: string | undefined,
-): Promise<"echo" | "real-edit" | "ambiguous"> {
-  let operationId: string | undefined;
-  if (webhook.operationId) {
-    const operation = await client.query<{ id: string }>(
-      `SELECT id FROM outbox
-       WHERE id = $1 AND record_id = $2`,
-      [webhook.operationId, recordId],
-    );
-    operationId = operation.rows[0]?.id;
-  }
-  return classifySalesforceWebhook(
-    {
-      eventId: webhook.eventId,
-      changedBy: webhook.changedBy,
-      operationId: webhook.operationId,
-    },
-    {
-      integrationUser,
-      operationId,
-    },
-  ).kind;
-}
-
-class UnknownWebhookRecordError extends Error {
-  constructor(recordId: string) {
-    super(`Unknown Salesforce record: ${recordId}`);
-    this.name = "UnknownWebhookRecordError";
-  }
-}
-
-class WebhookObjectTypeMismatchError extends Error {}

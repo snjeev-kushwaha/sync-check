@@ -1,11 +1,11 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Pool } from "pg";
+import { PortalVersionConflict } from "../domain/errors.js";
 import {
-  FieldRepository,
-  PortalVersionConflict,
-  RecordRepository,
-} from "../db/repositories.js";
-import { withTransaction } from "../db/transaction.js";
+  DuplicatePortalRecordError,
+  PortalEditService,
+  UnknownPortalRecordError,
+} from "../application/portal-edit.js";
 
 export const DEFAULT_PORTAL_BODY_LIMIT_BYTES = 1024 * 1024;
 
@@ -85,6 +85,7 @@ function validateFields(value: unknown): Record<string, string | null> | null {
 
 export function createPortalServer(options: PortalServerOptions): Server {
   const limit = options.bodyLimitBytes ?? DEFAULT_PORTAL_BODY_LIMIT_BYTES;
+  const portalEdits = new PortalEditService(options.pool);
 
   return http.createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
@@ -145,28 +146,12 @@ export function createPortalServer(options: PortalServerOptions): Server {
           return;
         }
 
-        await withTransaction(options.pool, async (client) => {
-          const records = new RecordRepository(client);
-          const existing = await records.findByExternalId(externalId);
-          if (existing) {
-            throw new DuplicatePortalRecordError(existing.id);
-          }
-
-          await records.create({
-            id,
-            type: objectType,
-            portalExternalId: externalId,
-          });
-          await new FieldRepository(client).applyPortalEdit({
-            recordId: id,
-            actor,
-            occurredAt: new Date(),
-            changedFields,
-            expectedVersions: Object.fromEntries(
-              Object.keys(changedFields).map((field) => [field, 0]),
-            ),
-            operation: "create",
-          });
+        await portalEdits.create({
+          id,
+          objectType,
+          externalId,
+          actor,
+          changedFields,
         });
         sendJson(response, 201, { id: body.id });
         return;
@@ -193,19 +178,11 @@ export function createPortalServer(options: PortalServerOptions): Server {
           normalizedVersions[field] = version as number;
         }
 
-        await withTransaction(options.pool, async (client) => {
-          const records = new RecordRepository(client);
-          const record = await records.lockById(client, recordId);
-          if (!record) {
-            throw new UnknownPortalRecordError(recordId);
-          }
-          await new FieldRepository(client).applyPortalEdit({
-            recordId,
-            actor,
-            occurredAt: new Date(),
-            changedFields,
-            expectedVersions: normalizedVersions,
-          });
+        await portalEdits.edit({
+          recordId,
+          actor,
+          changedFields,
+          expectedVersions: normalizedVersions,
         });
         sendJson(response, 200, { id: recordId });
         return;
@@ -230,6 +207,3 @@ export function createPortalServer(options: PortalServerOptions): Server {
     }
   });
 }
-
-class UnknownPortalRecordError extends Error {}
-class DuplicatePortalRecordError extends Error {}

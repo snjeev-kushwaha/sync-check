@@ -4,16 +4,16 @@ import path from "node:path";
 import type { Pool } from "pg";
 import type { QueryResultRow } from "pg";
 import { newDb } from "pg-mem";
-import { migrate } from "../src/db/migrate.js";
+import { migrate } from "../src/infra/db/migrate.js";
 import {
   FieldRepository,
   OutboxRepository,
-  PortalVersionConflict,
   ProcessedEventRepository,
   RecordRepository,
-} from "../src/db/repositories.js";
-import { withTransaction } from "../src/db/transaction.js";
-import type { Queryable } from "../src/db/types.js";
+} from "../src/infra/db/repositories.js";
+import { PortalVersionConflict } from "../src/domain/errors.js";
+import { withTransaction } from "../src/infra/db/transaction.js";
+import type { Queryable } from "../src/infra/db/types.js";
 
 async function setup() {
   const mem = newDb();
@@ -21,7 +21,7 @@ async function setup() {
   const pool = new adapter.Pool() as unknown as Pool;
   await migrate(
     pool,
-    path.join(process.cwd(), "src", "db", "migrations"),
+    path.join(process.cwd(), "src", "infra", "db", "migrations"),
   );
   return pool;
 }

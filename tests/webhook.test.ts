@@ -5,17 +5,17 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
 import { newDb } from "pg-mem";
-import { migrate } from "../src/db/migrate.js";
-import { RecordRepository } from "../src/db/repositories.js";
+import { migrate } from "../src/infra/db/migrate.js";
+import { RecordRepository } from "../src/infra/db/repositories.js";
 import { createWebhookServer, type SalesforceWebhookBody } from "../src/http/webhook.js";
-import { FakeSalesforce } from "../src/demo/fake-salesforce.js";
+import { FakeSalesforce } from "../src/fake-salesforce/fake-salesforce.js";
 import { SalesforceWorker } from "../src/worker/salesforce-worker.js";
 
 async function setup(integrationUser?: string) {
   const mem = newDb();
   const adapter = mem.adapters.createPg();
   const pool = new adapter.Pool() as unknown as Pool;
-  await migrate(pool, path.join(process.cwd(), "src", "db", "migrations"));
+  await migrate(pool, path.join(process.cwd(), "src", "infra", "db", "migrations"));
   await new RecordRepository(pool).create({
     id: "0031A00000Abc",
     sfId: "0031A00000Abc",

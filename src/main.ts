@@ -1,20 +1,18 @@
-import "dotenv/config";
-
-export { migrate } from "./db/migrate.js";
+export { migrate } from "./infra/db/migrate.js";
 export {
   FieldRepository,
   OutboxRepository,
-  PortalVersionConflict,
   ProcessedEventRepository,
   RecordRepository,
-} from "./db/repositories.js";
-export { withTransaction } from "./db/transaction.js";
+} from "./infra/db/repositories.js";
+export { PortalVersionConflict } from "./domain/errors.js";
+export { withTransaction } from "./infra/db/transaction.js";
 export {
   classifySalesforceWebhook,
   isDuplicateWebhook,
   resolveCrossedWrite,
   resolveFieldConflict,
-} from "./sync/rules.js";
+} from "./domain/sync-rules.js";
 export {
   createWebhookServer,
   validateWebhookBody,
@@ -23,3 +21,12 @@ export {
 } from "./http/webhook.js";
 export { createPortalServer, DEFAULT_PORTAL_BODY_LIMIT_BYTES } from "./http/portal.js";
 export { SalesforceWorker } from "./worker/salesforce-worker.js";
+export { SalesforceRateLimiter } from "./infra/crm/rate-limiter.js";
+export {
+  SalesforceClientError,
+  type SalesforceChange,
+  type SalesforceClient,
+  type SalesforceResult,
+  type SalesforceSnapshot,
+} from "./infra/crm/salesforce-client.js";
+export type { SalesforceWebhookBody } from "./domain/events.js";

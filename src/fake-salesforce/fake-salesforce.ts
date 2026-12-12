@@ -1,12 +1,12 @@
 import crypto from "node:crypto";
-import type { SalesforceWebhookBody } from "../http/webhook.js";
+import type { SalesforceWebhookBody } from "../domain/events.js";
 import {
   SalesforceClientError,
   type SalesforceClient,
   type SalesforceChange,
   type SalesforceResult,
   type SalesforceSnapshot,
-} from "../worker/salesforce-worker.js";
+} from "../infra/crm/salesforce-client.js";
 
 export interface FakeSalesforceOptions {
   webhookUrl: string;

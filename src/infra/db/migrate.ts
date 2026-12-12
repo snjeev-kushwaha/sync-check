@@ -1,3 +1,4 @@
+import { accessSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
@@ -7,12 +8,12 @@ export async function migrate(pool: Pool, migrationsDirectory?: string): Promise
   let directory = migrationsDirectory;
   if (!directory) {
     const candidates = [
-      path.join(process.cwd(), "src", "db", "migrations"),
+      path.join(process.cwd(), "src", "infra", "db", "migrations"),
       path.join(__dirname, "migrations"),
     ];
     directory = candidates.find((candidate) => {
       try {
-        require("node:fs").accessSync(candidate);
+        accessSync(candidate);
         return true;
       } catch {
         return false;
