@@ -67,16 +67,16 @@ test("greater effective timestamp wins regardless of source", () => {
 test("clock skew marks near-simultaneous Salesforce and portal edits ambiguous", () => {
   const result = resolveFieldConflict(
     {
-      value: "Noida",
-      effectiveAt: "2026-11-02T12:00:00.500Z",
-      source: "portal",
-      actor: "finance",
-    },
-    {
       value: "Delhi",
       effectiveAt: "2026-11-02T12:00:00.000Z",
       source: "salesforce",
       actor: "sales",
+    },
+    {
+      value: "Noida",
+      effectiveAt: "2026-11-02T12:00:00.500Z",
+      source: "portal",
+      actor: "finance",
     },
     { clockSkewMs: 1000 },
   );
