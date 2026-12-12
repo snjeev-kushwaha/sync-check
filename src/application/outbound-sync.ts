@@ -22,8 +22,12 @@ export class OutboundSyncService {
       crm: SalesforceClient;
       workerId: string;
       requestsPerSecond: number;
-      pollIntervalMs?: number;
-      maxBackoffMs?: number;
+      pollIntervalMs: number;
+      maxBackoffMs: number;
+      leaseMs: number;
+      leaseRenewIntervalMs: number;
+      retryBaseDelayMs: number;
+      retryJitterMs: number;
     },
   ) {
     this.limiter = new SalesforceRateLimiter(options.pool);
@@ -50,7 +54,7 @@ export class OutboundSyncService {
         await new OutboxRepository(this.options.pool).defer(
           claimed.id,
           this.options.workerId,
-          new Date(Date.now() + (this.options.pollIntervalMs ?? 1000)),
+          new Date(Date.now() + this.options.pollIntervalMs),
         );
         return;
       }
@@ -75,7 +79,7 @@ export class OutboundSyncService {
         await new OutboxRepository(this.options.pool).defer(
           claimed.id,
           this.options.workerId,
-          new Date(Date.now() + (this.options.pollIntervalMs ?? 1000)),
+          new Date(Date.now() + this.options.pollIntervalMs),
         );
         return;
       }
@@ -155,10 +159,10 @@ export class OutboundSyncService {
         new Date().toISOString(),
       );
       const base = result.kind === "server-error" ? result.retryAfterMs : undefined;
-      const jitter = Math.floor(Math.random() * 250);
+      const jitter = Math.floor(Math.random() * this.options.retryJitterMs);
       const delay = Math.min(
-        base ?? 1000 * 2 ** Math.min(claimed.attempts, 6),
-        this.options.maxBackoffMs ?? 60_000,
+        base ?? this.options.retryBaseDelayMs * 2 ** Math.min(claimed.attempts, 6),
+        this.options.maxBackoffMs,
       ) + jitter;
       await outbox.markRetry(
         claimed.id,
@@ -184,14 +188,13 @@ export class OutboundSyncService {
     outboxId: string,
     work: () => Promise<SalesforceResult>,
   ): Promise<SalesforceResult> {
-    const leaseMs = 30_000;
     const interval = setInterval(() => {
       void new OutboxRepository(this.options.pool).renewLease(
         outboxId,
         this.options.workerId,
-        leaseMs,
+        this.options.leaseMs,
       );
-    }, 10_000);
+    }, this.options.leaseRenewIntervalMs);
     try {
       return await work();
     } finally {
@@ -211,7 +214,10 @@ export class OutboundSyncService {
       await repository.markRetry(
         outboxId,
         this.options.workerId,
-        new Date(Date.now() + (error.options.retryAfterMs ?? 1000)),
+        new Date(
+          Date.now() +
+            (error.options.retryAfterMs ?? this.options.retryBaseDelayMs),
+        ),
         error.message,
       );
       return;

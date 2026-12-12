@@ -18,6 +18,8 @@ export class RecoveryService {
       pool: Pool;
       crm: SalesforceClient;
       requestsPerSecond: number;
+      overlapMs: number;
+      pageSize: number;
     },
   ) {
     this.limiter = new SalesforceRateLimiter(options.pool);
@@ -31,10 +33,16 @@ export class RecoveryService {
     }
 
     const cursor = await state.get("salesforce_outage_cursor");
-    const since = new Date(new Date(outageStartedAt).getTime() - 5 * 60_000);
+    const since = new Date(
+      new Date(outageStartedAt).getTime() - this.options.overlapMs,
+    );
     try {
       await this.reserveRateSlot();
-      const page = await this.options.crm.queryChangesSince(since, cursor, 200);
+      const page = await this.options.crm.queryChangesSince(
+        since,
+        cursor,
+        this.options.pageSize,
+      );
       await withTransaction(this.options.pool, async (client) => {
         const records = new RecordRepository(client);
         const events = new ProcessedEventRepository(client);

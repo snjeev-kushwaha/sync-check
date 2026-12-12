@@ -33,6 +33,7 @@ async function setup(
   ]);
   const server = createPortalServer({
     pool,
+    requestParsingOrigin: "http://localhost",
     actors,
     authorizeRecord,
   });

@@ -8,8 +8,10 @@ import {
   UnknownWebhookRecordError,
   WebhookObjectTypeMismatchError,
 } from "../application/inbound-sync.js";
+import { DEFAULT_RUNTIME_SETTINGS } from "../config/environment.js";
 
-export const DEFAULT_WEBHOOK_BODY_LIMIT_BYTES = 1024 * 1024;
+export const DEFAULT_WEBHOOK_BODY_LIMIT_BYTES =
+  DEFAULT_RUNTIME_SETTINGS.httpBodyLimitBytes;
 
 export interface WebhookServerOptions {
   pool: Pool;

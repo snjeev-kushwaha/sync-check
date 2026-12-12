@@ -1,3 +1,6 @@
+import { loadRuntimeConfig } from "./config/environment.js";
+export type { RuntimeConfig } from "./config/environment.js";
+
 export { migrate } from "./infra/db/migrate.js";
 export {
   FieldRepository,
@@ -30,3 +33,14 @@ export {
   type SalesforceSnapshot,
 } from "./infra/crm/salesforce-client.js";
 export type { SalesforceWebhookBody } from "./domain/events.js";
+
+if (require.main === module) {
+  try {
+    loadRuntimeConfig();
+  } catch (error) {
+    console.error(
+      error instanceof Error ? error.message : "Invalid runtime configuration",
+    );
+    process.exitCode = 1;
+  }
+}

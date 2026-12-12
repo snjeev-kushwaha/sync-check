@@ -6,11 +6,17 @@ import {
   PortalEditService,
   UnknownPortalRecordError,
 } from "../application/portal-edit.js";
+import {
+  DEFAULT_RUNTIME_SETTINGS,
+  validateRequestParsingOrigin,
+} from "../config/environment.js";
 
-export const DEFAULT_PORTAL_BODY_LIMIT_BYTES = 1024 * 1024;
+export const DEFAULT_PORTAL_BODY_LIMIT_BYTES =
+  DEFAULT_RUNTIME_SETTINGS.httpBodyLimitBytes;
 
 export interface PortalServerOptions {
   pool: Pool;
+  requestParsingOrigin: string;
   actors: ReadonlyMap<string, string>;
   authorizeRecord: (
     actor: string,
@@ -85,10 +91,16 @@ function validateFields(value: unknown): Record<string, string | null> | null {
 
 export function createPortalServer(options: PortalServerOptions): Server {
   const limit = options.bodyLimitBytes ?? DEFAULT_PORTAL_BODY_LIMIT_BYTES;
+  const requestParsingOrigin = validateRequestParsingOrigin(
+    options.requestParsingOrigin,
+  );
   const portalEdits = new PortalEditService(options.pool);
 
   return http.createServer(async (request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = new URL(
+      request.url ?? "/",
+      requestParsingOrigin,
+    );
     const actor = actorFromRequest(request, options.actors);
     if (!actor) {
       sendJson(response, 401, { error: "Unauthorized" });

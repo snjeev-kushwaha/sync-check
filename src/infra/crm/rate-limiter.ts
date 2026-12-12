@@ -5,8 +5,8 @@ export class SalesforceRateLimiter {
   constructor(private readonly pool: Pool) {}
 
   async reserve(requestsPerSecond: number): Promise<void> {
-    if (!Number.isFinite(requestsPerSecond) || requestsPerSecond <= 0) {
-      throw new RangeError("requestsPerSecond must be positive");
+    if (!Number.isFinite(requestsPerSecond) || requestsPerSecond <= 0 || requestsPerSecond > 100) {
+      throw new RangeError("requestsPerSecond must be between 1 and 100");
     }
 
     const waitMs = await withTransaction(this.pool, async (client) => {

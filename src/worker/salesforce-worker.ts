@@ -5,13 +5,20 @@ import { RecoveryService } from "../application/recovery.js";
 import { OutboxRepository } from "../infra/db/repositories.js";
 import { withTransaction } from "../infra/db/transaction.js";
 import type { SalesforceClient } from "../infra/crm/salesforce-client.js";
+import { DEFAULT_RUNTIME_SETTINGS } from "../config/environment.js";
 
 export interface WorkerOptions {
   pool: Pool;
   crm: SalesforceClient;
-  requestsPerSecond: number;
+  requestsPerSecond?: number;
   pollIntervalMs?: number;
   maxBackoffMs?: number;
+  outboxLeaseMs?: number;
+  outboxLeaseRenewIntervalMs?: number;
+  retryBaseDelayMs?: number;
+  retryJitterMs?: number;
+  recoveryOverlapMs?: number;
+  recoveryPageSize?: number;
 }
 
 export class SalesforceWorker {
@@ -21,14 +28,47 @@ export class SalesforceWorker {
   private stopped = false;
 
   constructor(private readonly options: WorkerOptions) {
-    if (!Number.isFinite(options.requestsPerSecond) || options.requestsPerSecond <= 0) {
-      throw new RangeError("requestsPerSecond must be positive");
+    const requestsPerSecond =
+      options.requestsPerSecond ?? DEFAULT_RUNTIME_SETTINGS.salesforceRequestsPerSecond;
+    if (!Number.isInteger(requestsPerSecond) || requestsPerSecond < 1 || requestsPerSecond > 100) {
+      throw new RangeError("requestsPerSecond must be an integer between 1 and 100");
+    }
+    const leaseMs =
+      options.outboxLeaseMs ?? DEFAULT_RUNTIME_SETTINGS.outboxLeaseMs;
+    const leaseRenewIntervalMs =
+      options.outboxLeaseRenewIntervalMs ??
+      DEFAULT_RUNTIME_SETTINGS.outboxLeaseRenewIntervalMs;
+    if (
+      !Number.isInteger(leaseMs) ||
+      leaseMs <= 0 ||
+      !Number.isInteger(leaseRenewIntervalMs) ||
+      leaseRenewIntervalMs <= 0 ||
+      leaseRenewIntervalMs >= leaseMs
+    ) {
+      throw new RangeError("outbox lease renewal interval must be less than lease duration");
     }
     this.outbound = new OutboundSyncService({
       ...options,
+      requestsPerSecond,
+      pollIntervalMs: options.pollIntervalMs ?? DEFAULT_RUNTIME_SETTINGS.workerPollIntervalMs,
+      maxBackoffMs: options.maxBackoffMs ?? DEFAULT_RUNTIME_SETTINGS.workerMaxBackoffMs,
+      leaseMs,
+      leaseRenewIntervalMs,
+      retryBaseDelayMs:
+        options.retryBaseDelayMs ?? DEFAULT_RUNTIME_SETTINGS.outboxRetryBaseDelayMs,
+      retryJitterMs:
+        options.retryJitterMs ?? DEFAULT_RUNTIME_SETTINGS.outboxRetryJitterMs,
       workerId: this.workerId,
     });
-    this.recovery = new RecoveryService(options);
+    this.recovery = new RecoveryService({
+      pool: options.pool,
+      crm: options.crm,
+      requestsPerSecond,
+      overlapMs:
+        options.recoveryOverlapMs ?? DEFAULT_RUNTIME_SETTINGS.recoveryOverlapMs,
+      pageSize:
+        options.recoveryPageSize ?? DEFAULT_RUNTIME_SETTINGS.recoveryPageSize,
+    });
   }
 
   async pollOnce(): Promise<void> {
@@ -45,7 +85,7 @@ export class SalesforceWorker {
       return new OutboxRepository(client).claimNext(
         client,
         this.workerId,
-        30_000,
+        this.options.outboxLeaseMs ?? DEFAULT_RUNTIME_SETTINGS.outboxLeaseMs,
       );
     });
     if (claimed) {
@@ -58,7 +98,11 @@ export class SalesforceWorker {
     while (!this.stopped) {
       await this.pollOnce();
       await new Promise((resolve) =>
-        setTimeout(resolve, this.options.pollIntervalMs ?? 1000),
+        setTimeout(
+          resolve,
+          this.options.pollIntervalMs ??
+            DEFAULT_RUNTIME_SETTINGS.workerPollIntervalMs,
+        ),
       );
     }
   }

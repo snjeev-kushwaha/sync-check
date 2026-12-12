@@ -3,7 +3,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
 import { newDb } from "pg-mem";
-import { loadDemoEnvironment } from "../src/config/environment.js";
+import { DEMO_CONFIG } from "../src/config/demo.js";
 import { migrate } from "../src/infra/db/migrate.js";
 import { RecordRepository } from "../src/infra/db/repositories.js";
 import { createPortalServer } from "../src/http/portal.js";
@@ -11,7 +11,6 @@ import { createWebhookServer, type SalesforceWebhookBody } from "../src/http/web
 import { FakeSalesforce } from "../src/fake-salesforce/fake-salesforce.js";
 import { SalesforceWorker } from "../src/worker/salesforce-worker.js";
 
-const integrationUser = "sync.integration@example.test";
 const checks: Array<{ name: string; run: () => Promise<void> }> = [];
 
 function check(name: string, run: () => Promise<void>): void {
@@ -19,7 +18,13 @@ function check(name: string, run: () => Promise<void>): void {
 }
 
 async function main(): Promise<void> {
-  const { webhookSecret, portalToken } = loadDemoEnvironment();
+  const {
+    webhookSecret,
+    portalToken,
+    integrationUser,
+    requestParsingOrigin,
+    host,
+  } = DEMO_CONFIG;
   const memoryDb = newDb();
   const adapter = memoryDb.adapters.createPg();
   const pool = new adapter.Pool() as unknown as Pool;
@@ -31,29 +36,30 @@ async function main(): Promise<void> {
     webhookSecret,
     integrationUser,
   });
-  await new Promise<void>((resolve) => webhookServer.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => webhookServer.listen(0, host, resolve));
   const webhookPort = (webhookServer.address() as AddressInfo).port;
   const fake = new FakeSalesforce({
-    webhookUrl: `http://127.0.0.1:${webhookPort}/webhooks/salesforce`,
+    webhookUrl: `http://${host}:${webhookPort}/webhooks/salesforce`,
     webhookSecret,
     integrationUser,
   });
 
   const portalServer = createPortalServer({
     pool,
+    requestParsingOrigin,
     actors: new Map([[portalToken, "finance.user@client.example"]]),
     authorizeRecord: () => true,
   });
-  await new Promise<void>((resolve) => portalServer.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => portalServer.listen(0, host, resolve));
   const portalPort = (portalServer.address() as AddressInfo).port;
-  const portalUrl = `http://127.0.0.1:${portalPort}`;
+  const portalUrl = `http://${host}:${portalPort}`;
 
   const workerOptions = {
     pool,
     crm: fake,
-    requestsPerSecond: 100,
-    maxBackoffMs: 1,
-    pollIntervalMs: 10,
+    requestsPerSecond: DEMO_CONFIG.salesforceRequestsPerSecond,
+    maxBackoffMs: DEMO_CONFIG.maxBackoffMs,
+    pollIntervalMs: DEMO_CONFIG.pollIntervalMs,
   };
   const portalCreate = async (
     id: string,

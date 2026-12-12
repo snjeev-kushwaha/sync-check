@@ -7,6 +7,7 @@ import {
   type SalesforceResult,
   type SalesforceSnapshot,
 } from "../infra/crm/salesforce-client.js";
+import { DEMO_CONFIG } from "../config/demo.js";
 
 export interface FakeSalesforceOptions {
   webhookUrl: string;
@@ -29,7 +30,7 @@ export class FakeSalesforce implements SalesforceClient {
   private isDown = false;
   private echoWrites = false;
   private throttleCount = 0;
-  private retryAfterMs = 1000;
+  private retryAfterMs: number = DEMO_CONFIG.fakeRetryAfterMs;
   private timeoutNextCreate = false;
   private nextSalesforceId = 1;
   private readonly changes: SalesforceChange[] = [];
@@ -48,7 +49,10 @@ export class FakeSalesforce implements SalesforceClient {
     this.echoWrites = enabled;
   }
 
-  throttleNext(count = 1, retryAfterMs = 1000): void {
+  throttleNext(
+    count = 1,
+    retryAfterMs: number = DEMO_CONFIG.fakeRetryAfterMs,
+  ): void {
     this.throttleCount = count;
     this.retryAfterMs = retryAfterMs;
   }
@@ -135,7 +139,7 @@ export class FakeSalesforce implements SalesforceClient {
     if (this.isDown) {
       throw new SalesforceClientError("Fake Salesforce is unavailable", {
         transient: true,
-        retryAfterMs: 1000,
+        retryAfterMs: DEMO_CONFIG.fakeRetryAfterMs,
       });
     }
     return this.recordsByExternalId.get(externalId)?.id ?? null;
@@ -146,7 +150,7 @@ export class FakeSalesforce implements SalesforceClient {
     if (this.isDown) {
       throw new SalesforceClientError("Fake Salesforce is unavailable", {
         transient: true,
-        retryAfterMs: 1000,
+        retryAfterMs: DEMO_CONFIG.fakeRetryAfterMs,
       });
     }
     const record = this.recordsById.get(salesforceId);
@@ -170,7 +174,7 @@ export class FakeSalesforce implements SalesforceClient {
     if (this.isDown) {
       throw new SalesforceClientError("Fake Salesforce is unavailable", {
         transient: true,
-        retryAfterMs: 1000,
+        retryAfterMs: DEMO_CONFIG.fakeRetryAfterMs,
       });
     }
     const all = this.changes
