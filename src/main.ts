@@ -1,3 +1,5 @@
+import "dotenv/config";
+
 export { migrate } from "./db/migrate.js";
 export {
   FieldRepository,

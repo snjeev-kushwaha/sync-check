@@ -1,3 +1,4 @@
+import "dotenv/config";
 import assert from "node:assert/strict";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -10,15 +11,24 @@ import { createWebhookServer, type SalesforceWebhookBody } from "./http/webhook.
 import { FakeSalesforce } from "./demo/fake-salesforce.js";
 import { SalesforceWorker } from "./worker/salesforce-worker.js";
 
-const webhookSecret = "demo-webhook-secret";
 const integrationUser = "sync.integration@example.test";
 const checks: Array<{ name: string; run: () => Promise<void> }> = [];
+
+function requiredLocalSecret(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value || value.startsWith("replace-with-")) {
+    throw new Error(`${name} must be set in .env before running the demo`);
+  }
+  return value;
+}
 
 function check(name: string, run: () => Promise<void>): void {
   checks.push({ name, run });
 }
 
 async function main(): Promise<void> {
+  const webhookSecret = requiredLocalSecret("WEBHOOK_SECRET");
+  const portalToken = requiredLocalSecret("DEMO_PORTAL_TOKEN");
   const memoryDb = newDb();
   const adapter = memoryDb.adapters.createPg();
   const pool = new adapter.Pool() as unknown as Pool;
@@ -40,7 +50,7 @@ async function main(): Promise<void> {
 
   const portalServer = createPortalServer({
     pool,
-    actors: new Map([["demo-finance-token", "finance.user@client.example"]]),
+    actors: new Map([[portalToken, "finance.user@client.example"]]),
     authorizeRecord: () => true,
   });
   await new Promise<void>((resolve) => portalServer.listen(0, "127.0.0.1", resolve));
@@ -63,7 +73,7 @@ async function main(): Promise<void> {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: "Bearer demo-finance-token",
+        authorization: `Bearer ${portalToken}`,
       },
       body: JSON.stringify({
         id,

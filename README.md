@@ -4,9 +4,15 @@ PostgreSQL migrations and repository classes for the customer/contact sync desig
 
 ```sh
 npm install
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Replace the placeholders in .env with local random values.
 npm test
 npm start
 ```
+
+`dotenv` loads `.env` at runtime. `.env` is ignored by git; only the placeholder
+template `.env.example` should be shared. The demo requires `WEBHOOK_SECRET`
+and `DEMO_PORTAL_TOKEN` to be set there.
 
 `npm test` runs the migration and repository tests against an in-memory PostgreSQL-compatible database.
 `npm run demo` runs four end-to-end checks against an in-memory database and a
