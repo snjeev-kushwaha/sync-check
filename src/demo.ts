@@ -41,6 +41,7 @@ async function main(): Promise<void> {
   const portalServer = createPortalServer({
     pool,
     actors: new Map([["demo-finance-token", "finance.user@client.example"]]),
+    authorizeRecord: () => true,
   });
   await new Promise<void>((resolve) => portalServer.listen(0, "127.0.0.1", resolve));
   const portalPort = (portalServer.address() as AddressInfo).port;

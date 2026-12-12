@@ -11,3 +11,6 @@
 | A7 | Are clocks comparable? | Both are NTP-synced, skew under 1s | Near-simultaneous same-field edits could pick the wrong winner |
 | A8 | Two portal users edit one field? | The second gets 409 with the current value and editor, then may resubmit | Silent last-write-wins would need no version check |
 | A9 | How are webhooks authenticated? | HMAC signature with a shared secret | Use whatever Salesforce provides, such as mutual TLS |
+| A10 | Can a Salesforce echo include our operation ID? | Yes; the webhook carries the originating outbox ID | Integration-user events without correlation are held for review, not applied |
+| A11 | Can every worker share PostgreSQL state? | Yes; leases, rate-limit reservations, and recovery cursors use the shared database | Separate databases would permit duplicate sends and exceed the shared quota |
+| A12 | What authorizes portal record access? | A production-injected tenant/record-scope policy | The included demo token map and allow-all policy are test stubs only |

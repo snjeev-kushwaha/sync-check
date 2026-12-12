@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Pool } from "pg";
 import {
@@ -13,6 +12,11 @@ export const DEFAULT_PORTAL_BODY_LIMIT_BYTES = 1024 * 1024;
 export interface PortalServerOptions {
   pool: Pool;
   actors: ReadonlyMap<string, string>;
+  authorizeRecord: (
+    actor: string,
+    recordId: string,
+    action: "create" | "write",
+  ) => boolean | Promise<boolean>;
   bodyLimitBytes?: number;
 }
 
@@ -136,6 +140,10 @@ export function createPortalServer(options: PortalServerOptions): Server {
           sendJson(response, 400, { error: "Invalid create payload" });
           return;
         }
+        if (!(await options.authorizeRecord(actor, id, "create"))) {
+          sendJson(response, 403, { error: "Forbidden" });
+          return;
+        }
 
         await withTransaction(options.pool, async (client) => {
           const records = new RecordRepository(client);
@@ -149,27 +157,16 @@ export function createPortalServer(options: PortalServerOptions): Server {
             type: objectType,
             portalExternalId: externalId,
           });
-          const occurredAt = new Date();
-          for (const [field, value] of Object.entries(changedFields)) {
-            await client.query(
-              `INSERT INTO field_history
-               (record_id, field, value, actor, source, occurred_at, applied)
-               VALUES ($1, $2, $3, $4, 'portal', $5, true)`,
-              [id, field, value, actor, occurredAt],
-            );
-            await client.query(
-              `INSERT INTO field_state
-               (record_id, field, value, effective_at, actor, source, version)
-               VALUES ($1, $2, $3, $4, $5, 'portal', 1)`,
-              [id, field, value, occurredAt, actor],
-            );
-          }
-          await client.query(
-            `INSERT INTO outbox
-             (id, record_id, operation, fields, status, attempts, next_attempt_at)
-             VALUES ($1, $2, 'create', $3, 'pending', 0, NOW())`,
-            [crypto.randomUUID(), id, JSON.stringify(changedFields)],
-          );
+          await new FieldRepository(client).applyPortalEdit({
+            recordId: id,
+            actor,
+            occurredAt: new Date(),
+            changedFields,
+            expectedVersions: Object.fromEntries(
+              Object.keys(changedFields).map((field) => [field, 0]),
+            ),
+            operation: "create",
+          });
         });
         sendJson(response, 201, { id: body.id });
         return;
@@ -178,6 +175,10 @@ export function createPortalServer(options: PortalServerOptions): Server {
       const match = url.pathname.match(/^\/api\/records\/([^/]+)$/);
       if (request.method === "PATCH" && match) {
         const recordId = decodeURIComponent(match[1]);
+        if (!(await options.authorizeRecord(actor, recordId, "write"))) {
+          sendJson(response, 403, { error: "Forbidden" });
+          return;
+        }
         const expectedVersions = body.expectedVersions;
         if (!expectedVersions || typeof expectedVersions !== "object" || Array.isArray(expectedVersions)) {
           sendJson(response, 400, { error: "Invalid expectedVersions" });

@@ -15,7 +15,7 @@
 | A9 | How are webhooks authenticated? | HMAC signature with a shared secret | Use whatever Salesforce provides, such as mutual TLS |
 
 ## 2. Systems and interfaces
-One Node.js service with two modules: HTTP API and sync worker. They communicate only through the `outbox` table. One process keeps the rate limit in one place.
+One Node.js service with two modules: HTTP API and sync worker. They communicate only through the `outbox` table. The Salesforce rate limit is reserved through a database singleton, so multiple workers and restarts share the same limit. Outbox rows use expiring worker leases.
 
 - Salesforce to us: `POST /webhooks/salesforce` (the brief's sample, plus optional `externalId` to link our creates).
 - Portal user to us: `POST /api/records`, `PATCH /api/records/:id` with `changedFields` and `expectedVersions`.
@@ -30,26 +30,27 @@ One Node.js service with two modules: HTTP API and sync worker. They communicate
 6. Endpoints, security, monitoring.
 
 ## 4. Data
-- `records(id, sf_id unique null, type, created_at)`
+- `records(id, sf_id unique null, portal_external_id unique null, type, created_at, initial_sync_pending, initial_sync_error)`
 - `field_state(record_id, field, value, effective_at, actor, source, version, sf_value, sf_seen_at)`, key (record_id, field)
 - `field_history(id, record_id, field, value, actor, source, occurred_at, received_at, applied)`, append only
 - `processed_events(event_id primary key, received_at)`
-- `outbox(id, record_id, operation, fields, status, attempts, next_attempt_at, sent_at, sent_values, last_error)`
+- `outbox(id, record_id, operation, fields, status, attempts, next_attempt_at, sent_at, sent_values, last_error, lease_owner, lease_expires_at)`
+- `sync_state(key, value)` for recovery cursors and outage checkpoints; `sf_rate_limit` for the shared request schedule
 
 ## 5. Inbound path
-Verify signature, validate schema, then in one transaction: insert `eventId` (stop if present), lock the record, apply each field by section 7, write history. Reply 200 only after commit. For an unknown record with partial fields, store what arrived and fetch the rest.
+Verify signature, validate schema, then in one transaction: insert `eventId` (stop if present), lock or create the record, apply each field by section 7, and write history. Reply only after commit. An unknown record becomes a placeholder even when the webhook has no portal external ID; mark it for snapshot completion and fetch the rest. A webhook carrying `externalId` can link the placeholder to a portal-created record.
 
 ## 6. Outbound path
-In one transaction: check versions, update `field_state`, append history, insert outbox row. The worker polls every second, sends the **current** values of the listed fields, and runs at 80 requests/s including retries.
+In one transaction: check every expected field version, update `field_state`, append history, insert outbox row. The worker polls every second, sends the **current** values of the listed fields, and reserves a durable shared quota slot for every Salesforce request, including retries. The configured quota is latched in the database; all worker instances must use the same value.
 - Success: set `sent_at`, `sent_values`, `sf_value`.
 - 429: wait for Retry-After and keep the row. Timeout or 5xx: exponential backoff with jitter.
 - Other 4xx: mark `failed`, keep it, alert.
-- One send per record at a time. A contact waits for its customer's `sf_id`. Creates upsert by `Portal_Id__c`.
+- One leased send per record at a time. Expired leases are retried after restart. A contact waits for its customer's `sf_id`. Creates upsert by `Portal_Id__c`; after an uncertain create timeout, look up that external ID before retrying.
 
 ## 7. Both sides change a record
 Compare per field, so edits to different fields both survive. The greater `effective_at` wins: `occurredAt` for Salesforce, server time for the portal. On a tie Salesforce wins. The loser stays in history.
 
-Crossed write: Salesforce is edited, then our older value lands on top of it. If a winning Salesforce event has `occurredAt` earlier than our `sent_at` and differs from what we sent, queue the winner again. If it arrives during a send, the worker rechecks versions afterwards and requeues.
+Crossed write: Salesforce is edited, then our older value lands on top of it. If a winning Salesforce event is received after a send, but its `occurredAt` is earlier than that send's `sent_at` and the values differ, queue the current winner again. If it arrives during a send, the worker rechecks versions afterwards and requeues.
 
 ## 8. Duplicates and old events
 - Duplicate: the unique `eventId` makes it a no-op, answered 200.
@@ -57,15 +58,16 @@ Crossed write: Salesforce is edited, then our older value lands on top of it. If
 - Full-record payload: treat a field as changed only if it differs from `sf_value` and the event is newer than `sf_seen_at`.
 
 ## 9. Loop rule
-An event whose `changedBy` is the integration user is our echo: record the event ID, confirm `sf_value`, change no current value, queue nothing. Other Salesforce events never queue a send, except the crossed-write repair, whose own echo stops here.
+An event whose `changedBy` is the integration user is an echo only when its `operationId` matches a local outbox operation for that record. Record the event ID and confirm `sf_value`; do not change the current value or queue another send. An integration-user event without matching correlation is recorded as ambiguous for review and is not applied. Other Salesforce events never queue a send, except the crossed-write repair, whose correlated echo stops here. The Salesforce adapter must propagate the operation ID on echoes for exact correlation.
 
 ## 10. Six-hour outage
 On disk: field state, history and outbox. Retries back off to a 60s maximum.
 
 Recovery order:
-1. Query Salesforce for records changed since the outage began, minus a 5 minute margin.
-2. Apply differences from `sf_value` using SystemModstamp.
-3. Drain the outbox.
+1. Query Salesforce for records changed since the outage began, minus a 5 minute margin, using a persisted pagination cursor.
+2. Apply returned field values using SystemModstamp; processed recovery IDs make repeated pages idempotent.
+3. Complete snapshots for partial unknown-record placeholders.
+4. Drain the outbox.
 
 Worst case, portal edits at peak for 6 hours, no merging of rows:
 - Backlog: 2 × 21,600 = 43,200
@@ -83,5 +85,8 @@ Limits: the query shows only the latest value and last modifier, so intermediate
 | Failed (rejected) rows | more than 0 for 15 minutes |
 | Webhook delay (received minus occurredAt), p95 | over 20s for 5 minutes |
 
-## 12. Left out
+## 12. Authorization and deployment requirements
+The portal server requires an injected `authorizeRecord(actor, recordId, action)` policy for both creates and writes; the demo policy grants access, but production must provide tenant- and record-scope checks. The current bearer-token map is a test stub, not production authentication. All application instances must share the same PostgreSQL database for outbox leases, recovery cursors, and rate-limit reservations.
+
+## 13. Left out
 Deletes, login screens, UI, second region, real Salesforce load test, initial load of the 5 million records.

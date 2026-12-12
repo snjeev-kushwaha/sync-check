@@ -1,8 +1,11 @@
 import crypto from "node:crypto";
 import type { SalesforceWebhookBody } from "../http/webhook.js";
-import type {
-  SalesforceClient,
-  SalesforceResult,
+import {
+  SalesforceClientError,
+  type SalesforceClient,
+  type SalesforceChange,
+  type SalesforceResult,
+  type SalesforceSnapshot,
 } from "../worker/salesforce-worker.js";
 
 export interface FakeSalesforceOptions {
@@ -16,6 +19,8 @@ interface FakeRecord {
   externalId: string;
   objectType: "Customer" | "Contact";
   fields: Record<string, string | null>;
+  modifiedAt: Date;
+  actor: string;
 }
 
 export class FakeSalesforce implements SalesforceClient {
@@ -27,7 +32,11 @@ export class FakeSalesforce implements SalesforceClient {
   private retryAfterMs = 1000;
   private timeoutNextCreate = false;
   private nextSalesforceId = 1;
-  readonly apiCalls: Array<{ kind: "upsert" | "reconcile"; externalId: string | null }> = [];
+  private readonly changes: SalesforceChange[] = [];
+  readonly apiCalls: Array<{
+    kind: "upsert" | "reconcile" | "fetch" | "query";
+    externalId: string | null;
+  }> = [];
 
   constructor(private readonly options: FakeSalesforceOptions) {}
 
@@ -83,16 +92,27 @@ export class FakeSalesforce implements SalesforceClient {
         externalId: input.externalId ?? `unlinked:${input.recordId}`,
         objectType: input.objectType,
         fields: {},
+        modifiedAt: new Date(),
+        actor: this.options.integrationUser ?? "sync.integration@example.test",
       };
       this.recordsById.set(id, record);
       this.recordsByExternalId.set(record.externalId, record);
     }
     Object.assign(record.fields, input.fields);
+    record.modifiedAt = new Date();
+    record.actor = this.options.integrationUser ?? "sync.integration@example.test";
+    this.changes.push({
+      recordId: record.id,
+      objectType: record.objectType,
+      fields: { ...input.fields },
+      modifiedAt: record.modifiedAt,
+      actor: record.actor,
+    });
 
     if (this.echoWrites) {
       const event: SalesforceWebhookBody = {
         eventId: `fake-echo-${crypto.randomUUID()}`,
-        recordId: input.recordId,
+        recordId: record.id,
         objectType: record.objectType,
         occurredAt: new Date().toISOString(),
         changedBy: this.options.integrationUser ?? "sync.integration@example.test",
@@ -113,9 +133,100 @@ export class FakeSalesforce implements SalesforceClient {
   async reconcileExternalId(externalId: string): Promise<string | null> {
     this.apiCalls.push({ kind: "reconcile", externalId });
     if (this.isDown) {
-      throw new Error("Fake Salesforce is unavailable");
+      throw new SalesforceClientError("Fake Salesforce is unavailable", {
+        transient: true,
+        retryAfterMs: 1000,
+      });
     }
     return this.recordsByExternalId.get(externalId)?.id ?? null;
+  }
+
+  async fetchRecord(salesforceId: string): Promise<SalesforceSnapshot | null> {
+    this.apiCalls.push({ kind: "fetch", externalId: null });
+    if (this.isDown) {
+      throw new SalesforceClientError("Fake Salesforce is unavailable", {
+        transient: true,
+        retryAfterMs: 1000,
+      });
+    }
+    const record = this.recordsById.get(salesforceId);
+    if (!record) {
+      return null;
+    }
+    return {
+      objectType: record.objectType,
+      fields: { ...record.fields },
+      modifiedAt: record.modifiedAt,
+      actor: record.actor,
+    };
+  }
+
+  async queryChangesSince(
+    since: Date,
+    cursor: string | null,
+    limit: number,
+  ): Promise<{ records: SalesforceChange[]; nextCursor: string | null }> {
+    this.apiCalls.push({ kind: "query", externalId: null });
+    if (this.isDown) {
+      throw new SalesforceClientError("Fake Salesforce is unavailable", {
+        transient: true,
+        retryAfterMs: 1000,
+      });
+    }
+    const all = this.changes
+      .filter((change) => change.modifiedAt >= since)
+      .sort((left, right) => left.modifiedAt.getTime() - right.modifiedAt.getTime());
+    const offset = cursor ? Number(cursor) : 0;
+    const records = all.slice(offset, offset + limit);
+    const nextOffset = offset + records.length;
+    return {
+      records,
+      nextCursor: nextOffset < all.length ? String(nextOffset) : null,
+    };
+  }
+
+  async simulateSalesforceEdit(input: {
+    recordId: string;
+    objectType: "Customer" | "Contact";
+    changedFields: Record<string, string | null>;
+    actor: string;
+    occurredAt?: Date;
+    deliverWebhook?: boolean;
+  }): Promise<void> {
+    let record = this.recordsById.get(input.recordId);
+    if (!record) {
+      record = {
+        id: input.recordId,
+        externalId: `unlinked:${input.recordId}`,
+        objectType: input.objectType,
+        fields: {},
+        modifiedAt: input.occurredAt ?? new Date(),
+        actor: input.actor,
+      };
+      this.recordsById.set(record.id, record);
+      this.recordsByExternalId.set(record.externalId, record);
+    }
+    Object.assign(record.fields, input.changedFields);
+    record.modifiedAt = input.occurredAt ?? new Date();
+    record.actor = input.actor;
+    const change: SalesforceChange = {
+      recordId: record.id,
+      objectType: record.objectType,
+      fields: { ...input.changedFields },
+      modifiedAt: record.modifiedAt,
+      actor: input.actor,
+    };
+    this.changes.push(change);
+    if (input.deliverWebhook !== false) {
+      await this.deliverWebhook({
+        eventId: `fake-sales-${crypto.randomUUID()}`,
+        recordId: record.id,
+        objectType: record.objectType,
+        occurredAt: record.modifiedAt.toISOString(),
+        changedBy: input.actor,
+        changedFields: { ...input.changedFields },
+      });
+    }
   }
 
   async deliverWebhook(

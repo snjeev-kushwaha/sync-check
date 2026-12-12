@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import type { Pool } from "pg";
+import type { QueryResultRow } from "pg";
 import { newDb } from "pg-mem";
 import { migrate } from "../src/db/migrate.js";
 import {
@@ -12,6 +13,7 @@ import {
   RecordRepository,
 } from "../src/db/repositories.js";
 import { withTransaction } from "../src/db/transaction.js";
+import type { Queryable } from "../src/db/types.js";
 
 async function setup() {
   const mem = newDb();
@@ -100,6 +102,39 @@ test("an older Salesforce event stays in history but does not replace newer stat
   await pool.end();
 });
 
+test("maximum-field Salesforce webhook application uses bounded SQL round trips", async () => {
+  const pool = await setup();
+  await new RecordRepository(pool).create({
+    id: "record-many-fields",
+    sfId: "sf-many-fields",
+    type: "Contact",
+  });
+  let queryCount = 0;
+  const db: Queryable = {
+    async query<R extends QueryResultRow = any>(
+      queryText: string,
+      values?: readonly unknown[],
+    ) {
+      queryCount += 1;
+      return pool.query<R>(queryText, values as unknown[] | undefined);
+    },
+  };
+  const changedFields = Object.fromEntries(
+    Array.from({ length: 50 }, (_, index) => [`field_${index}`, `value_${index}`]),
+  );
+  await new FieldRepository(db).applySalesforceFields({
+    recordId: "record-many-fields",
+    eventId: "evt-many-fields",
+    occurredAt: new Date(),
+    actor: "sales",
+    changedFields,
+    isEcho: false,
+  });
+
+  assert.equal(queryCount, 3);
+  await pool.end();
+});
+
 test("equal-timestamp Salesforce edits win and portal edits are transactional with outbox", async () => {
   const pool = await setup();
   const records = new RecordRepository(pool);
@@ -118,7 +153,7 @@ test("equal-timestamp Salesforce edits win and portal edits are transactional wi
       actor: "finance.user@client.example",
       occurredAt: new Date("2026-11-02T12:00:00Z"),
       changedFields: { city: "Noida" },
-      expectedVersions: {},
+      expectedVersions: { city: 0 },
     });
   });
 
@@ -155,7 +190,7 @@ test("portal version conflicts reject the edit and outbox claim/retry is durable
     actor: "finance",
     occurredAt: new Date("2026-11-02T12:00:00Z"),
     changedFields: { status: "Active" },
-    expectedVersions: {},
+    expectedVersions: { status: 0 },
   });
 
   await assert.rejects(
@@ -176,12 +211,56 @@ test("portal version conflicts reject the edit and outbox claim/retry is durable
   );
   const id = queued.rows[0].id;
   const claimed = await withTransaction(pool, (client) =>
-    outbox.claimNext(client),
+    outbox.claimNext(client, "test-worker", 30_000),
   );
   assert.equal(claimed?.id, id);
 
-  await outbox.markRetry(id, new Date(Date.now() + 60_000), "timeout");
+  await outbox.markRetry(id, "test-worker", new Date(Date.now() + 60_000), "timeout");
   assert.equal((await outbox.find(id))?.status, "retry");
+  await pool.end();
+});
+
+test("stale lease owner cannot finalize success and a repair is queued", async () => {
+  const pool = await setup();
+  await new RecordRepository(pool).create({
+    id: "record-stale-owner",
+    sfId: "sf-stale-owner",
+    type: "Customer",
+  });
+  await pool.query(
+    `INSERT INTO field_state
+     (record_id, field, value, effective_at, actor, source, version)
+     VALUES ('record-stale-owner', 'name', 'Current', NOW(), 'finance', 'portal', 2)`,
+  );
+  await pool.query(
+    `INSERT INTO outbox
+     (id, record_id, operation, fields, status, lease_owner, lease_expires_at)
+     VALUES ('outbox-stale-owner', 'record-stale-owner', 'update',
+             '{"name":"Old"}', 'sending', 'current-worker', NOW() + INTERVAL '1 minute')`,
+  );
+
+  await withTransaction(pool, (client) =>
+    new OutboxRepository(client).finalizeSuccess(
+      client,
+      "outbox-stale-owner",
+      "expired-worker",
+      { name: "Old" },
+      { name: "1" },
+      null,
+    ),
+  );
+
+  const original = await pool.query(
+    "SELECT status, lease_owner, sent_at FROM outbox WHERE id = 'outbox-stale-owner'",
+  );
+  assert.equal(original.rows[0].status, "sending");
+  assert.equal(original.rows[0].lease_owner, "current-worker");
+  assert.equal(original.rows[0].sent_at, null);
+  const repairs = await pool.query(
+    `SELECT fields FROM outbox
+     WHERE record_id = 'record-stale-owner' AND status = 'pending'`,
+  );
+  assert.deepEqual(repairs.rows, [{ fields: { name: "Current" } }]);
   await pool.end();
 });
 
@@ -224,7 +303,7 @@ test("a stale portal edit does not replace a newer Salesforce value or enqueue i
       actor: "finance.user@client.example",
       occurredAt: new Date("2026-11-02T12:00:00Z"),
       changedFields: { city: "Noida" },
-      expectedVersions: {},
+      expectedVersions: { city: 1 },
     }),
   );
 

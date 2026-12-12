@@ -3,6 +3,7 @@ import http, { type IncomingMessage, type Server, type ServerResponse } from "no
 import type { Pool } from "pg";
 import {
   FieldRepository,
+  OutboxRepository,
   ProcessedEventRepository,
   RecordRepository,
 } from "../db/repositories.js";
@@ -45,7 +46,7 @@ export function verifyWebhookSignature(
   secret: string,
   suppliedSignature: string | undefined,
 ): boolean {
-  if (!suppliedSignature) {
+  if (!secret || !suppliedSignature) {
     return false;
   }
   const normalized = suppliedSignature.replace(/^sha256=/i, "").toLowerCase();
@@ -140,6 +141,9 @@ async function readBody(
 }
 
 export function createWebhookServer(options: WebhookServerOptions): Server {
+  if (!options.webhookSecret) {
+    throw new Error("webhookSecret must be configured");
+  }
   const bodyLimitBytes = options.bodyLimitBytes ?? DEFAULT_WEBHOOK_BODY_LIMIT_BYTES;
 
   return http.createServer(async (request, response) => {
@@ -183,45 +187,91 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
     }
 
     try {
-      await withTransaction(options.pool, async (client) => {
+      const eventResult = await withTransaction(options.pool, async (client) => {
         const events = new ProcessedEventRepository(client);
         if (!(await events.tryInsert(webhook.eventId))) {
-          return;
+          return { duplicate: true, ambiguous: false };
         }
 
         const records = new RecordRepository(client);
         let record = await records.lockById(client, webhook.recordId);
+        if (!record) {
+          record = await records.lockBySalesforceId(client, webhook.recordId);
+        }
+        if (!record && webhook.externalId) {
+          record = await records.lockByExternalId(client, webhook.externalId);
+        }
         if (!record && webhook.externalId) {
           record = await records.create({
             id: webhook.recordId,
             sfId: webhook.recordId,
             portalExternalId: webhook.externalId,
             type: webhook.objectType,
+            initialSyncPending: true,
+          });
+          record = await records.lockById(client, webhook.recordId);
+        }
+        if (!record && !webhook.externalId) {
+          record = await records.create({
+            id: webhook.recordId,
+            sfId: webhook.recordId,
+            type: webhook.objectType,
+            initialSyncPending: true,
           });
           record = await records.lockById(client, webhook.recordId);
         }
         if (!record) {
           throw new UnknownWebhookRecordError(webhook.recordId);
         }
+        if (record.type !== webhook.objectType) {
+          throw new WebhookObjectTypeMismatchError(record.id);
+        }
+        if (!record.sf_id) {
+          await records.bindSalesforceId(record.id, webhook.recordId);
+        }
 
+        const echoKind = await classifyCorrelatedWebhook(
+          client,
+          record.id,
+          webhook,
+          options.integrationUser,
+        );
+        const occurredAt = new Date(webhook.occurredAt);
         await new FieldRepository(client).applySalesforceFields({
           recordId: record.id,
           eventId: webhook.eventId,
-          occurredAt: new Date(webhook.occurredAt),
+          occurredAt,
           actor: webhook.changedBy,
           changedFields: webhook.changedFields,
-          isEcho: await isCorrelatedEcho(
+          isEcho: echoKind === "echo",
+          isAmbiguous: echoKind === "ambiguous",
+        });
+        if (echoKind === "real-edit") {
+          await new OutboxRepository(client).enqueueCrossedWriteRepair(
             client,
             record.id,
-            webhook,
-            options.integrationUser,
-          ),
-        });
+            occurredAt,
+            webhook.changedFields,
+          );
+        }
+        return { duplicate: false, ambiguous: echoKind === "ambiguous" };
       });
-      sendJson(response, 200, { received: true });
+      if (eventResult.ambiguous) {
+        sendJson(response, 202, {
+          received: true,
+          reviewRequired: true,
+          reason: "Integration-user event lacks matching operation correlation",
+        });
+      } else {
+        sendJson(response, 200, { received: true, duplicate: eventResult.duplicate });
+      }
     } catch (error) {
       if (error instanceof UnknownWebhookRecordError) {
         sendJson(response, 404, { error: "Unknown Salesforce record" });
+        return;
+      }
+      if (error instanceof WebhookObjectTypeMismatchError) {
+        sendJson(response, 409, { error: "Salesforce object type does not match stored record" });
         return;
       }
       console.error("Webhook transaction failed", error);
@@ -230,20 +280,21 @@ export function createWebhookServer(options: WebhookServerOptions): Server {
   });
 }
 
-async function isCorrelatedEcho(
+async function classifyCorrelatedWebhook(
   client: import("pg").PoolClient,
   recordId: string,
   webhook: SalesforceWebhookBody,
   integrationUser: string | undefined,
-): Promise<boolean> {
-  if (!webhook.operationId || !integrationUser) {
-    return false;
+): Promise<"echo" | "real-edit" | "ambiguous"> {
+  let operationId: string | undefined;
+  if (webhook.operationId) {
+    const operation = await client.query<{ id: string }>(
+      `SELECT id FROM outbox
+       WHERE id = $1 AND record_id = $2`,
+      [webhook.operationId, recordId],
+    );
+    operationId = operation.rows[0]?.id;
   }
-  const operation = await client.query<{ id: string }>(
-    `SELECT id FROM outbox
-     WHERE id = $1 AND record_id = $2`,
-    [webhook.operationId, recordId],
-  );
   return classifySalesforceWebhook(
     {
       eventId: webhook.eventId,
@@ -252,9 +303,9 @@ async function isCorrelatedEcho(
     },
     {
       integrationUser,
-      operationId: operation.rows[0]?.id,
+      operationId,
     },
-  ).kind === "echo";
+  ).kind;
 }
 
 class UnknownWebhookRecordError extends Error {
@@ -263,3 +314,5 @@ class UnknownWebhookRecordError extends Error {
     this.name = "UnknownWebhookRecordError";
   }
 }
+
+class WebhookObjectTypeMismatchError extends Error {}

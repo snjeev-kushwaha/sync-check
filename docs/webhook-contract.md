@@ -7,6 +7,13 @@
   `X-Salesforce-Signature`.
 - The request body is limited to 1 MiB.
 - `changedFields` contains string or null values and uses the brief's field names.
-- An unknown Salesforce record is inserted as a placeholder only when
-  `externalId` is present. The design must later reconcile and fetch missing
-  fields, since this endpoint has no Salesforce fetch API in the brief.
+- Unknown Salesforce records are inserted as placeholders whether or not
+  `externalId` is present. The worker later fetches a full Salesforce snapshot
+  to complete the record; `externalId`, when present, links it to a
+  portal-created record.
+- Salesforce echoes should include the originating outbox `operationId`.
+  An integration-user event with no matching operation correlation is stored
+  as ambiguous and is not applied to current field state.
+- Recovery requires an adapter that can fetch a record by Salesforce ID and
+  query changes since a timestamp with stable cursor pagination. Recovery
+  events are idempotent across retries.
